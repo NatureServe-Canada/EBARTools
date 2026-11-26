@@ -47,12 +47,18 @@ class AddSynonymsTool:
             EBARUtils.displayMessage(messages, 'Processing file lines')
             count = 0
             added = 0
+            skipped = 0
             for file_line in reader:
                 scientific_name = file_line['scientific_name']
                 if scientific_name.lower() in species_dict:
-                    EBARUtils.displayMessage(messages, 'WARNING: ' + scientific_name + ' already has Species record')
+                    EBARUtils.displayMessage(messages, 'WARNING: ' + scientific_name + ' already has ' +
+                                             'BIOTICS_ELEMENT_NATIONAL record with SpeciesID ' +
+                                             str(species_dict[scientific_name.lower()]))
+                    skipped += 1
                 elif scientific_name.lower() in synonym_dict:
-                    EBARUtils.displayMessage(messages, 'WARNING: ' + scientific_name + ' already has Synonym record')
+                    EBARUtils.displayMessage(messages, 'WARNING: ' + scientific_name + ' already has Synonym record ' +
+                                             'with SynonymID ' + str(synonym_dict[scientific_name.lower()]))
+                    skipped += 1
                 else:
                     # check element_national_id
                     element_national_id = int(float(file_line['element_national_id']))
@@ -92,6 +98,7 @@ class AddSynonymsTool:
             EBARUtils.displayMessage(messages, 'Summary:')
             EBARUtils.displayMessage(messages, 'Processed - ' + str(count))
             EBARUtils.displayMessage(messages, 'Added - ' + str(added))
+            EBARUtils.displayMessage(messages, 'Skipped - ' + str(skipped))
 
             infile.close()
 
@@ -103,8 +110,8 @@ if __name__ == '__main__':
     ast = AddSynonymsTool()
     # hard code parameters for debugging
     param_geodatabase = arcpy.Parameter()
-    param_geodatabase.value = 'D:/GIS/EBAR/EBARDev2.gdb'
+    param_geodatabase.value = 'D:/GIS/EBAR/EBAR4.gdb'
     param_csvs = arcpy.Parameter()
-    param_csvs.value = "'D:/GIS/EBAR/EBARTools/Samples/BioticsSynonymExample.csv';'D:/GIS/EBAR/EBARTools/Samples/BioticsSynonymExample.csv'"
+    param_csvs.value = "'C:/Users/rgree/Downloads/synonyms_test.csv'"
     parameters = [param_geodatabase, param_csvs]
     ast.runAddSynonymsTool(parameters, None)
