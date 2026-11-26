@@ -37,29 +37,41 @@ class ListElementNationalIDsTool:
 
         # process active rows
         with arcpy.da.SearchCursor('biotics_view',
-                                   [table_name_prefix + 'BIOTICS_ELEMENT_NATIONAL.ELEMENT_NATIONAL_ID'],
+                                   [table_name_prefix + 'BIOTICS_ELEMENT_NATIONAL.ELEMENT_NATIONAL_ID',
+                                    table_name_prefix + 'Species.KBATracked',
+                                    table_name_prefix + 'Species.NationallyTracked'],
                                    table_name_prefix + 'Species.ActiveEBAR = 1') as cursor:
-            IDs = []
-            All_IDs = []
+            # IDs = []
+            all_ids = []
             count = 0
+            tracked_ids = []
+            tracked_count = 0
             row = None
             for row in EBARUtils.searchCursor(cursor):
-                IDs.append(row[table_name_prefix + 'BIOTICS_ELEMENT_NATIONAL.ELEMENT_NATIONAL_ID'])
-                All_IDs.append(row[table_name_prefix + 'BIOTICS_ELEMENT_NATIONAL.ELEMENT_NATIONAL_ID'])
+                # IDs.append(row[table_name_prefix + 'BIOTICS_ELEMENT_NATIONAL.ELEMENT_NATIONAL_ID'])
+                all_ids.append(row[table_name_prefix + 'BIOTICS_ELEMENT_NATIONAL.ELEMENT_NATIONAL_ID'])
                 count += 1
-                if count % 1000 == 0:
-                    EBARUtils.displayMessage(messages, str(count) + ':')
-                    EBARUtils.displayMessage(messages, ','.join(map(str, IDs)))
-                    IDs = []
+                if (row[table_name_prefix + 'Species.KBATracked'] == 'Y' or
+                    row[table_name_prefix + 'Species.NationallyTracked'] == 'Y'):
+                    tracked_ids.append(row[table_name_prefix + 'BIOTICS_ELEMENT_NATIONAL.ELEMENT_NATIONAL_ID'])
+                    tracked_count += 1
+                # if count % 1000 == 0:
+                #     EBARUtils.displayMessage(messages, str(count) + ':')
+                #     EBARUtils.displayMessage(messages, ','.join(map(str, IDs)))
+                #     IDs = []
             if row:
                 del row
-            EBARUtils.displayMessage(messages, str(count) + ':')
-            EBARUtils.displayMessage(messages, ','.join(map(str, IDs)))
-            EBARUtils.displayMessage(messages, '')
+            # EBARUtils.displayMessage(messages, str(count) + ':')
+            # EBARUtils.displayMessage(messages, ','.join(map(str, IDs)))
+            # EBARUtils.displayMessage(messages, '')
             EBARUtils.displayMessage(messages, 'All:')
-            EBARUtils.displayMessage(messages, ','.join(map(str, All_IDs)))
+            EBARUtils.displayMessage(messages, ','.join(map(str, all_ids)))
             EBARUtils.displayMessage(messages, '')
             EBARUtils.displayMessage(messages, 'Listed ' + str(count) + ' ELEMENT_NATIONAL_ID values')
+            EBARUtils.displayMessage(messages, 'Tracked:')
+            EBARUtils.displayMessage(messages, ','.join(map(str, tracked_ids)))
+            EBARUtils.displayMessage(messages, '')
+            EBARUtils.displayMessage(messages, 'Listed ' + str(tracked_count) + ' Tracked ELEMENT_NATIONAL_ID values')
         return
 
 
@@ -68,7 +80,7 @@ if __name__ == '__main__':
     leni = ListElementNationalIDsTool()
     # hard code parameters for debugging
     param_geodatabase = arcpy.Parameter()
-    param_geodatabase.value='D:/GIS/EBAR/EBAR-KBA-Dev.gdb'
+    param_geodatabase.value = 'D:/GIS/EBAR/EBAR-KBA-Dev.gdb'
     #param_folder = arcpy.Parameter()
     #param_folder.value='C:/GIS/EBAR'
     parameters = [param_geodatabase]
