@@ -43,13 +43,8 @@ class SyncSpeciesListBioticsTool:
             EBARUtils.displayMessage(messages, 'Reading existing IDs')
             element_species_dict = EBARUtils.readElementSpecies(param_geodatabase)
             species_dict = EBARUtils.readSpecies(param_geodatabase)
+            synonym_dict = EBARUtils.readSynonyms(param_geodatabase)
 
-            # process all file lines
-            EBARUtils.displayMessage(messages, 'Processing file lines')
-            count = 0
-            updated = 0
-            added = 0
-            skipped = 0
             # fields that are sync'd whenever changed, overwriting values on update
             regular_fields = ['element_global_id',
                               'element_national_id',
@@ -192,13 +187,20 @@ class SyncSpeciesListBioticsTool:
                              'family_com_fr',
                              'ca_nname_level_fr']
             all_fields = regular_fields + special_fields
+
+            # process all file lines
+            EBARUtils.displayMessage(messages, 'Processing file lines')
+            count = 0
+            updated = 0
+            added = 0
+            skipped = 0
             for file_line in reader:
                 element_national_id = int(float(file_line['element_national_id']))
                 EBARUtils.displayMessage(messages, 'element_national_id: ' + str(element_national_id))
                 if element_national_id in element_species_dict:
                     # update if changed
-                    # temporarily change this for one-time updating of translated french fields!!!
-                    changed = True # False
+                    # temporarily changed this for one-time updating of translated french fields!!!
+                    changed = False #True
                     # wrap updates overcome
                     # RuntimeError: Objects in this class cannot be updated outside an edit session [BIOTICS_ELEMENT_NATIONAL]
                     edit = arcpy.da.Editor(param_geodatabase)
@@ -255,8 +257,22 @@ class SyncSpeciesListBioticsTool:
                                 ca_nname_level_fr = StaticTranslations.biotics_ca_nname_level_translation[file_line['ca_nname_level']]
                             update_values.append(ca_nname_level_fr)
                             if changed:
-                                updated += 1
-                                update_cursor.updateRow(update_values)
+                                # ensure that it won't create duplicate name
+                                if (file_line['national_scientific_name'] != update_row['national_scientific_name'] and
+                                    file_line['national_scientific_name'].lower() in species_dict):
+                                    msg = 'WARNING: record with ELEMENT_NATIONAL_ID ' + str(element_national_id) + \
+                                        ' skipped because it would create duplicate NATIONAL_SCIENTIFIC_NAME ' + \
+                                        file_line['national_scientific_name']
+                                    EBARUtils.displayMessage(messages, msg)
+                                    skipped += 1
+                                else:
+                                    updated += 1
+                                    if file_line['national_scientific_name'] != update_row['national_scientific_name']:
+                                        # update species_dict to avoid duplicate name creation
+                                        species_id = species_dict[update_row['national_scientific_name'].lower()]
+                                        del species_dict[update_row['national_scientific_name'].lower()]
+                                        species_dict[file_line['national_scientific_name'].lower()] = species_id
+                                    update_cursor.updateRow(update_values)
                         if update_row:
                             del update_row
                     # wrap updates overcome
@@ -270,7 +286,13 @@ class SyncSpeciesListBioticsTool:
                     if file_line['national_scientific_name'].lower() in species_dict:
                         msg = 'WARNING: record with ELEMENT_NATIONAL_ID ' + str(element_national_id) + \
                             ' skipped because it would create duplicate NATIONAL_SCIENTIFIC_NAME ' + \
-                            file_line['national_scientific_name']
+                            file_line['national_scientific_name'] + ' in BIOTICS_ELEMENT_NATIONAL table'
+                        EBARUtils.displayMessage(messages, msg)
+                        skipped += 1
+                    elif file_line['national_scientific_name'].lower() in synonym_dict:
+                        msg = 'WARNING: record with ELEMENT_NATIONAL_ID ' + str(element_national_id) + \
+                            ' skipped because NATIONAL_SCIENTIFIC_NAME ' + file_line['national_scientific_name'] + \
+                            ' already in Synonym table'
                         EBARUtils.displayMessage(messages, msg)
                         skipped += 1
                     else:
@@ -315,10 +337,11 @@ class SyncSpeciesListBioticsTool:
                             insert_cursor.insertRow(insert_values)
                         all_fields.remove('SpeciesID')
                         added += 1
+                        # add to dictionary to avoid duplicate name creation
+                        species_dict[file_line['national_scientific_name'].lower()] = species_id
                         # wrap updates overcome
                         # RuntimeError: Objects in this class cannot be updated outside an edit session [Species]
-                        if changed:
-                            edit.stopOperation()
+                        edit.stopOperation()
                         edit.stopEditing(save_changes=True)
                 count += 1
 
@@ -342,9 +365,9 @@ if __name__ == '__main__':
     ssl = SyncSpeciesListBioticsTool()
     # hard code parameters for debugging
     param_geodatabase = arcpy.Parameter()
-    param_geodatabase.value = r'D:\GIS\EBAR\EBARDevJan2026.gdb'
+    param_geodatabase.value = r'D:\GIS\EBAR\EBAR4.gdb'
     #param_geodatabase.value = 'C:/GIS/EBAR/nsc-gis-ebarkba.sde'
     param_csvs = arcpy.Parameter()
-    param_csvs.value = "'C:/Users/rgree/Downloads/species_2026-11-13-11-38.csv'" #"'D:/GIS/EBAR/EBARTools/Samples/BioticsSpeciesExample.csv';'D:/GIS/EBAR/EBARTools/Samples/BioticsSpeciesExample.csv'"
+    param_csvs.value = "'C:/Users/rgree/Downloads/species_test.csv'" #"'D:/GIS/EBAR/EBARTools/Samples/BioticsSpeciesExample.csv';'D:/GIS/EBAR/EBARTools/Samples/BioticsSpeciesExample.csv'"
     parameters = [param_geodatabase, param_csvs]
     ssl.runSyncSpeciesListBioticsTool(parameters, None)
