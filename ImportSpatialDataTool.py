@@ -314,7 +314,7 @@ class ImportSpatialDataTool:
         #    # EOs can only be polygons
         #    EBARUtils.checkAddField('import_features', 'eo_rank', 'TEXT')
 
-        # loop to check/add species and flag duplicates
+        # check/add species and flag duplicates
         overall_count = 0
         added = 0
         bad_data = 0
@@ -330,108 +330,164 @@ class ImportSpatialDataTool:
         subnation = None
         fields = [field_dict['DatasetSourceUniqueID'], field_dict['scientific_name'], 'SpeciesID', 'SynonymID',
                   'ignore_imp', 'SHAPE@']
-        # values: [21621.0, 'Stellaria humifusa', 16739, None, 2, <Polygon object at 0x242aec3a450[0x242aeb05f20]>]
+
+        # Subnation, species, coordinates and duplicates pre-processing
         if field_dict['Subnation']:
             fields.append(field_dict['Subnation'])
         if field_dict['IndividualCount']:
             fields.append(field_dict['IndividualCount'])
-        with arcpy.da.UpdateCursor('import_features', fields) as cursor:
-            for row in EBARUtils.updateCursor(cursor):
-                overall_count += 1
-                if overall_count % 1000 == 0:
-                    EBARUtils.displayMessage(messages, 'Subnation, species, ' + \
-                                             'coordinates and duplicates pre-processed ' + str(overall_count))
-                # ignore_imp: 0=Add, 1=Ignore(species, coords, bad), 2=Duplicate/Update
-                ignore_imp = 0
-                # handle case where integer gets read as float with decimals
-                uid_raw = row[field_dict['DatasetSourceUniqueID']]
-                if isinstance(uid_raw, float):
-                    uid_raw = int(uid_raw)
-                # check for species
-                species_id = None
-                synonym_id = None
-                if (row[field_dict['scientific_name']].lower() not in species_dict and
-                    row[field_dict['scientific_name']].lower() not in synonym_id_dict):
-                    no_species_match += 1
-                    ignore_imp = 1
-                    if row[field_dict['scientific_name']] not in no_match_list:
-                        no_match_list.append(row[field_dict['scientific_name']])
-                        EBARUtils.displayMessage(messages,
-                                                 'WARNING: No match for species ' + row[field_dict['scientific_name']])
-                else:
-                    if field_dict['Subnation']:
-                        subnation = row[field_dict['Subnation']]
-                        if subnation in EBARUtils.subnation_dict:
-                            # convert to abbreviation
-                            subnation = EBARUtils.subnation_dict[subnation]
-                    if row[field_dict['scientific_name']].lower() in species_dict:
-                        species_id = species_dict[row[field_dict['scientific_name']].lower()]
-                    else:
-                        species_id = synonym_species_id_dict[row[field_dict['scientific_name']].lower()]
-                        synonym_id = synonym_id_dict[row[field_dict['scientific_name']].lower()]
-                    # check count
-                    if field_dict['IndividualCount']:
-                        if row[field_dict['IndividualCount']] == 0:
-                            individual_count_0 += 1
-                            ignore_imp = 1
-                    # check coordinates
-                    if not row['SHAPE@']:
-                        no_coords += 1
-                        ignore_imp = 1
-                    else:
-                        # check for duplicates
-                        if str(uid_raw) in id_dict:
-                            duplicates += 1
-                            ignore_imp = 2
-                        # check for existing bad
-                        elif str(uid_raw) in bad_dict:
-                            bad_data += 1
-                            ignore_imp = 1
-                # save
-                values = [row[field_dict['DatasetSourceUniqueID']], row[field_dict['scientific_name']], species_id,
-                          synonym_id, ignore_imp, row['SHAPE@']]
-                if field_dict['Subnation']:
-                    values.append(subnation)
-                    #EBARUtils.displayMessage(messages, 'Subnation: ' + subnation)
-                if field_dict['IndividualCount']:
-                    values.append(row[field_dict['IndividualCount']])
-                cursor.updateRow(values)
-                if ignore_imp == 0:
-                    # add to id_dict with fake id (because InputPoint/Line/PolygonID doesn't exist yet)
-                    id_dict[str(uid_raw)] = 0
-        if overall_count > 0:
+        # get list of OIDs to loop through so that we can use Editor for batching performance
+        # and to ensure edit tracking fields are filled
+        oid_field = arcpy.Describe('import_features').OIDFieldName
+        oids = []
+        where_clause = None
+        row = None
+        with arcpy.da.SearchCursor('import_features', [oid_field], where_clause) as cursor:
+            for row in EBARUtils.searchCursor(cursor):
+                oids.append(row[oid_field])
+        if row:
             del row
-            ## index ignore_imp to improve performance
-            #arcpy.AddIndex_management('import_features', ['ignore_imp'], 'temp_ignore_imp_idx')
         del cursor
-        EBARUtils.displayMessage(messages, 'Subnation, species, ' + \
-                                 'coordinates and duplicates pre-processed ' + str(overall_count))
-
+        edit = arcpy.da.Editor(param_geodatabase, False)
+        for i in range(0, len(oids), EBARUtils.batch_size):
+            batch_oids = oids[i:i + EBARUtils.batch_size]
+            oid_list = ','.join([str(oid) for oid in batch_oids])
+            batch_where_clause = oid_field + ' IN (' + oid_list + ')'
+            edit.startEditing(False, False)
+            edit.startOperation()
+            try:
+                with arcpy.da.UpdateCursor('import_features', fields, batch_where_clause) as cursor:
+                    for row in EBARUtils.updateCursor(cursor):
+                        overall_count += 1
+                        # if overall_count % EBARUtils.batch_size == 0:
+                        #     EBARUtils.displayMessage(messages, 'Subnation, species, ' +
+                        #                             'coordinates and duplicates pre-processed ' + str(overall_count))
+                        # ignore_imp: 0=Add, 1=Ignore(species, coords, bad), 2=Duplicate/Update
+                        ignore_imp = 0
+                        # handle case where integer gets read as float with decimals
+                        uid_raw = row[field_dict['DatasetSourceUniqueID']]
+                        if isinstance(uid_raw, float):
+                            uid_raw = int(uid_raw)
+                        # check for species
+                        species_id = None
+                        synonym_id = None
+                        if (row[field_dict['scientific_name']].lower() not in species_dict and
+                                row[field_dict['scientific_name']].lower() not in synonym_id_dict):
+                            no_species_match += 1
+                            ignore_imp = 1
+                            if row[field_dict['scientific_name']] not in no_match_list:
+                                no_match_list.append(row[field_dict['scientific_name']])
+                                EBARUtils.displayMessage(messages,
+                                                         'WARNING: No match for species ' +
+                                                         row[field_dict['scientific_name']])
+                        else:
+                            if field_dict['Subnation']:
+                                subnation = row[field_dict['Subnation']]
+                                if subnation in EBARUtils.subnation_dict:
+                                    # convert to abbreviation
+                                    subnation = EBARUtils.subnation_dict[subnation]
+                            if row[field_dict['scientific_name']].lower() in species_dict:
+                                species_id = species_dict[row[field_dict['scientific_name']].lower()]
+                            else:
+                                species_id = synonym_species_id_dict[row[field_dict['scientific_name']].lower()]
+                                synonym_id = synonym_id_dict[row[field_dict['scientific_name']].lower()]
+                            # check count
+                            if field_dict['IndividualCount']:
+                                if row[field_dict['IndividualCount']] == 0:
+                                    individual_count_0 += 1
+                                    ignore_imp = 1
+                            # check coordinates
+                            if not row['SHAPE@']:
+                                no_coords += 1
+                                ignore_imp = 1
+                            else:
+                                # check for duplicates
+                                if str(uid_raw) in id_dict:
+                                    duplicates += 1
+                                    ignore_imp = 2
+                                # check for existing bad
+                                elif str(uid_raw) in bad_dict:
+                                    bad_data += 1
+                                    ignore_imp = 1
+                        # save
+                        values = [row[field_dict['DatasetSourceUniqueID']], row[field_dict['scientific_name']],
+                                  species_id, synonym_id, ignore_imp, row['SHAPE@']]
+                        if field_dict['Subnation']:
+                            values.append(subnation)
+                            # EBARUtils.displayMessage(messages, 'Subnation: ' + subnation)
+                        if field_dict['IndividualCount']:
+                            values.append(row[field_dict['IndividualCount']])
+                        cursor.updateRow(values)
+                        if ignore_imp == 0:
+                            # add to id_dict with fake id (because InputPoint/Line/PolygonID doesn't exist yet)
+                            id_dict[str(uid_raw)] = 0
+                edit.stopOperation()
+                edit.stopEditing(True)
+                if overall_count > 0:
+                    del row
+                del cursor
+                EBARUtils.displayMessage(messages, 'Subnation, species, coordinates and duplicates pre-processed ' +
+                                         str(overall_count))
+            except Exception:
+                # rollback the batch and stop the tool run
+                edit.stopOperation()
+                edit.stopEditing(False)
+                raise
+        del edit
+    
         # check accuracy if provided
         if field_dict['Accuracy']:
             loop_count = 0
-            with arcpy.da.UpdateCursor('import_features',
-                                       [field_dict['Accuracy'], 'ignore_imp'], 'ignore_imp <> 1') as cursor:
-                for row in EBARUtils.updateCursor(cursor):
-                    loop_count += 1
-                    if loop_count % 1000 == 0:
-                        EBARUtils.displayMessage(messages, 'Accuracy pre-processed ' + str(loop_count))
-                    # handle case where integer gets read as float with decimals
-                    accuracy_raw = row[field_dict['Accuracy']]
-                    if isinstance(accuracy_raw, float):
-                        accuracy_raw = int(accuracy_raw)
-                    if accuracy_raw:
-                        if accuracy_raw <= 0:
-                            cursor.updateRow([None, row['ignore_imp']])
-                        if accuracy_raw > EBARUtils.worst_accuracy:
-                            inaccurate += 1
-                            cursor.updateRow([row[field_dict['Accuracy']], 1])
-                    else:
-                        cursor.updateRow([None, row['ignore_imp']])
-            if loop_count > 0:
+            # get list of OIDs to loop through so that we can use Editor for batching performance
+            # and to ensure edit tracking fields are filled
+            oid_field = arcpy.Describe('import_features').OIDFieldName
+            oids = []
+            where_clause = 'ignore_imp <> 1'
+            row = None
+            with arcpy.da.SearchCursor('import_features', [oid_field], where_clause) as cursor:
+                for row in EBARUtils.searchCursor(cursor):
+                    oids.append(row[oid_field])
+            if row:
                 del row
             del cursor
-            EBARUtils.displayMessage(messages, 'Accuracy pre-processed ' + str(loop_count))
+            edit = arcpy.da.Editor(param_geodatabase, False)
+            for i in range(0, len(oids), EBARUtils.batch_size):
+                batch_oids = oids[i:i + EBARUtils.batch_size]
+                oid_list = ','.join([str(oid) for oid in batch_oids])
+                batch_where_clause = oid_field + ' IN (' + oid_list + ')'
+                edit.startEditing(False, False)
+                edit.startOperation()
+                try:
+                    with arcpy.da.UpdateCursor('import_features', [field_dict['Accuracy'], 'ignore_imp'],
+                                               batch_where_clause) as cursor:
+                        for row in EBARUtils.updateCursor(cursor):
+                            loop_count += 1
+                            # if loop_count % EBARUtils.batch_size == 0:
+                            #     EBARUtils.displayMessage(messages, 'Accuracy pre-processed ' + str(loop_count))
+                            # handle case where integer gets read as float with decimals
+                            accuracy_raw = row[field_dict['Accuracy']]
+                            if isinstance(accuracy_raw, float):
+                                accuracy_raw = int(accuracy_raw)
+                            if accuracy_raw:
+                                if accuracy_raw <= 0:
+                                    cursor.updateRow([None, row['ignore_imp']])
+                                if accuracy_raw > EBARUtils.worst_accuracy:
+                                    inaccurate += 1
+                                    cursor.updateRow([row[field_dict['Accuracy']], 1])
+                            else:
+                                cursor.updateRow([None, row['ignore_imp']])
+                    edit.stopOperation()
+                    edit.stopEditing(True)
+                    if loop_count > 0:
+                        del row
+                    del cursor
+                    EBARUtils.displayMessage(messages, 'Accuracy pre-processed ' + str(loop_count))
+                except Exception:
+                    # rollback the batch and stop the tool run
+                    edit.stopOperation()
+                    edit.stopEditing(False)
+                    raise
+            del edit
 
         # other pre-processing (that doesn't result in ignoring input rows)
         if overall_count - no_species_match - individual_count_0 - no_coords - inaccurate > 0:
@@ -439,110 +495,225 @@ class ImportSpatialDataTool:
             if feature_class_type in ('Polygon', 'MultiPatch'):
                 if field_dict['EORank']:
                     loop_count = 0
-                    with arcpy.da.UpdateCursor('import_features', [field_dict['EORank']], 'ignore_imp <> 1') as cursor:
-                        for row in EBARUtils.updateCursor(cursor):
-                            loop_count += 1
-                            if loop_count % 1000 == 0:
-                                EBARUtils.displayMessage(messages, 'EO Rank pre-processed ' + str(loop_count))
-                            # encode eo rank if full description provided
-                            eo_rank = row[field_dict['EORank']]
-                            if eo_rank:
-                                if len(eo_rank) > 3:
-                                    eo_rank = EBARUtils.eo_rank_dict[eo_rank]
-                                else:
-                                    # handle QC (re)introduced suffixes by removing them
-                                    remove_chars = ('i', 'r')
-                                    for remove_char in remove_chars:
-                                        eo_rank = eo_rank.replace(remove_char, '')
-                                    # convert remainder to upper
-                                    eo_rank = eo_rank.upper()
-                                # save
-                                cursor.updateRow([eo_rank])
-                    if loop_count > 0:
+                    # get list of OIDs to loop through so that we can use Editor for batching performance
+                    # and to ensure edit tracking fields are filled
+                    oid_field = arcpy.Describe('import_features').OIDFieldName
+                    oids = []
+                    where_clause = 'ignore_imp <> 1'
+                    row = None
+                    with arcpy.da.SearchCursor('import_features', [oid_field], where_clause) as cursor:
+                        for row in EBARUtils.searchCursor(cursor):
+                            oids.append(row[oid_field])
+                    if row:
                         del row
                     del cursor
-                    EBARUtils.displayMessage(messages, 'EO Rank pre-processed ' + str(loop_count))
+                    edit = arcpy.da.Editor(param_geodatabase, False)
+                    for i in range(0, len(oids), EBARUtils.batch_size):
+                        batch_oids = oids[i:i + EBARUtils.batch_size]
+                        oid_list = ','.join([str(oid) for oid in batch_oids])
+                        batch_where_clause = oid_field + ' IN (' + oid_list + ')'
+                        edit.startEditing(False, False)
+                        edit.startOperation()
+                        try:
+                            with arcpy.da.UpdateCursor('import_features', [field_dict['EORank']],
+                                                       batch_where_clause) as cursor:
+                                for row in EBARUtils.updateCursor(cursor):
+                                    loop_count += 1
+                                    # if loop_count % EBARUtils.batch_size == 0:
+                                    #     EBARUtils.displayMessage(messages, 'EO Rank pre-processed ' + str(loop_count))
+                                    # encode eo rank if full description provided
+                                    eo_rank = row[field_dict['EORank']]
+                                    if eo_rank:
+                                        if len(eo_rank) > 3:
+                                            eo_rank = EBARUtils.eo_rank_dict[eo_rank]
+                                        else:
+                                            # handle QC (re)introduced suffixes by removing them
+                                            remove_chars = ('i', 'r')
+                                            for remove_char in remove_chars:
+                                                eo_rank = eo_rank.replace(remove_char, '')
+                                            # convert remainder to upper
+                                            eo_rank = eo_rank.upper()
+                                        # save
+                                        cursor.updateRow([eo_rank])
+                            edit.stopOperation()
+                            edit.stopEditing(True)
+                            if loop_count > 0:
+                                del row
+                            del cursor
+                            EBARUtils.displayMessage(messages, 'EO Rank pre-processed ' + str(loop_count))
+                        except Exception:
+                            # rollback the batch and stop the tool run
+                            edit.stopOperation()
+                            edit.stopEditing(False)
+                            raise
+                    del edit
 
-            # pre-process dates
+            # pre-process min_date
             if field_dict['min_date']:
                 loop_count = 0
-                with arcpy.da.UpdateCursor('import_features', [field_dict['min_date'], 'MinDate'],
-                                           'ignore_imp <> 1') as cursor:
-                    for row in EBARUtils.updateCursor(cursor):
-                        loop_count += 1
-                        if loop_count % 1000 == 0:
-                            EBARUtils.displayMessage(messages, 'Min Date pre-processed ' + str(loop_count))
-                        min_date = None
-                        if row[field_dict['min_date']]:
-                            if type(row[field_dict['min_date']]).__name__ == 'datetime':
-                                min_date = row[field_dict['min_date']]
-                            elif type(row[field_dict['min_date']]).__name__ in ('int', 'long'):
-                                min_date, partial = EBARUtils.extractDate(str(row[field_dict['min_date']]))
-                            else:
-                                # extract date from text
-                                min_date, partial = EBARUtils.extractDate(row[field_dict['min_date']].strip())
-                        cursor.updateRow([row[field_dict['min_date']], min_date])
-                if loop_count > 0:
+                # get list of OIDs to loop through so that we can use Editor for batching performance
+                # and to ensure edit tracking fields are filled
+                oid_field = arcpy.Describe('import_features').OIDFieldName
+                oids = []
+                where_clause = 'ignore_imp <> 1'
+                row = None
+                with arcpy.da.SearchCursor('import_features', [oid_field], where_clause) as cursor:
+                    for row in EBARUtils.searchCursor(cursor):
+                        oids.append(row[oid_field])
+                if row:
                     del row
                 del cursor
-                EBARUtils.displayMessage(messages, 'Min Date pre-processed ' + str(loop_count))
+                edit = arcpy.da.Editor(param_geodatabase, False)
+                for i in range(0, len(oids), EBARUtils.batch_size):
+                    batch_oids = oids[i:i + EBARUtils.batch_size]
+                    oid_list = ','.join([str(oid) for oid in batch_oids])
+                    batch_where_clause = oid_field + ' IN (' + oid_list + ')'
+                    edit.startEditing(False, False)
+                    edit.startOperation()
+                    try:
+                        with arcpy.da.UpdateCursor('import_features', [field_dict['min_date'], 'MinDate'],
+                                                   batch_where_clause) as cursor:
+                            for row in EBARUtils.updateCursor(cursor):
+                                loop_count += 1
+                                # if loop_count % EBARUtils.batch_size == 0:
+                                #     EBARUtils.displayMessage(messages, 'Min Date pre-processed ' + str(loop_count))
+                                min_date = None
+                                if row[field_dict['min_date']]:
+                                    if type(row[field_dict['min_date']]).__name__ == 'datetime':
+                                        min_date = row[field_dict['min_date']]
+                                    elif type(row[field_dict['min_date']]).__name__ in ('int', 'long'):
+                                        min_date, partial = EBARUtils.extractDate(str(row[field_dict['min_date']]))
+                                    else:
+                                        # extract date from text
+                                        min_date, partial = EBARUtils.extractDate(row[field_dict['min_date']].strip())
+                                cursor.updateRow([row[field_dict['min_date']], min_date])
+                        edit.stopOperation()
+                        edit.stopEditing(True)
+                        if loop_count > 0:
+                            del row
+                        del cursor
+                        EBARUtils.displayMessage(messages, 'Min Date pre-processed ' + str(loop_count))
+                    except Exception:
+                        # rollback the batch and stop the tool run
+                        edit.stopOperation()
+                        edit.stopEditing(False)
+                        raise
+                del edit
+
+            # pre-process max_date, including partial date handling
             if field_dict['max_date']:
                 loop_count = 0
-                with arcpy.da.UpdateCursor('import_features', [field_dict['max_date'], 'MaxDate', 'PartialDate'],
-                                           'ignore_imp <> 1') as cursor:
-                    for row in EBARUtils.updateCursor(cursor):
-                        loop_count += 1
-                        if loop_count % 1000 == 0:
-                            EBARUtils.displayMessage(messages, 'Max Date pre-processed ' + str(loop_count))
-                        max_date = None
-                        partial = False
-                        if row[field_dict['max_date']]:
-                            if type(row[field_dict['max_date']]).__name__ == 'datetime':
-                                max_date = row[field_dict['max_date']]
-                            elif type(row[field_dict['max_date']]).__name__ in ('int', 'long'):
-                                max_date, partial = EBARUtils.extractDate(str(row[field_dict['max_date']]))
-                            else:
-                                # extract date from text
-                                max_date, partial = EBARUtils.extractDate(row[field_dict['max_date']].strip())
-                        partial_text = 'N'
-                        if partial:
-                            partial_text = 'Y'
-                            #partial_date += 1
-                        cursor.updateRow([row[field_dict['max_date']], max_date, partial_text])
-                        if not max_date:
-                            no_date += 1
-                if loop_count > 0:
+                # get list of OIDs to loop through so that we can use Editor for batching performance
+                # and to ensure edit tracking fields are filled
+                oid_field = arcpy.Describe('import_features').OIDFieldName
+                oids = []
+                where_clause = 'ignore_imp <> 1'
+                row = None
+                with arcpy.da.SearchCursor('import_features', [oid_field], where_clause) as cursor:
+                    for row in EBARUtils.searchCursor(cursor):
+                        oids.append(row[oid_field])
+                if row:
                     del row
                 del cursor
-                EBARUtils.displayMessage(messages, 'Max Date pre-processed ' + str(loop_count))
+                edit = arcpy.da.Editor(param_geodatabase, False)
+                for i in range(0, len(oids), EBARUtils.batch_size):
+                    batch_oids = oids[i:i + EBARUtils.batch_size]
+                    oid_list = ','.join([str(oid) for oid in batch_oids])
+                    batch_where_clause = oid_field + ' IN (' + oid_list + ')'
+                    edit.startEditing(False, False)
+                    edit.startOperation()
+                    try:
+                        with arcpy.da.UpdateCursor('import_features', [field_dict['max_date'], 'MaxDate',
+                                                                       'PartialDate'], batch_where_clause) as cursor:
+                            for row in EBARUtils.updateCursor(cursor):
+                                loop_count += 1
+                                # if loop_count % EBARUtils.batch_size == 0:
+                                #     EBARUtils.displayMessage(messages, 'Max Date pre-processed ' + str(loop_count))
+                                max_date = None
+                                partial = False
+                                if row[field_dict['max_date']]:
+                                    if type(row[field_dict['max_date']]).__name__ == 'datetime':
+                                        max_date = row[field_dict['max_date']]
+                                    elif type(row[field_dict['max_date']]).__name__ in ('int', 'long'):
+                                        max_date, partial = EBARUtils.extractDate(str(row[field_dict['max_date']]))
+                                    else:
+                                        # extract date from text
+                                        max_date, partial = EBARUtils.extractDate(row[field_dict['max_date']].strip())
+                                partial_text = 'N'
+                                if partial:
+                                    partial_text = 'Y'
+                                    # partial_date += 1
+                                cursor.updateRow([row[field_dict['max_date']], max_date, partial_text])
+                                if not max_date:
+                                    no_date += 1
+                        edit.stopOperation()
+                        edit.stopEditing(True)
+                        if loop_count > 0:
+                            del row
+                        del cursor
+                        EBARUtils.displayMessage(messages, 'Max Date pre-processed ' + str(loop_count))
+                    except Exception:
+                        # rollback the batch and stop the tool run
+                        edit.stopOperation()
+                        edit.stopEditing(False)
+                        raise
+                del edit
 
             # check bb codes
             if field_dict['BreedingAndBehaviourCode']:
                 loop_count = 0
                 bbc_bad = 0
                 bad_bbcs_list = []
-                with arcpy.da.UpdateCursor('import_features', [field_dict['BreedingAndBehaviourCode']],
-                                           'ignore_imp <> 1') as cursor:
-                    for row in EBARUtils.updateCursor(cursor):
-                        loop_count += 1
-                        if loop_count % 1000 == 0:
-                            EBARUtils.displayMessage(messages, 'BB Codes pre-processed ' + str(loop_count))
-                        if row[field_dict['BreedingAndBehaviourCode']]:
-                            if (row[field_dict['BreedingAndBehaviourCode']].lower().strip() not in
-                                bbc_domain_values_lower):
-                                cursor.updateRow([None])
-                                bbc_bad += 1
-                                if row[field_dict['BreedingAndBehaviourCode']] not in bad_bbcs_list:
-                                    bad_bbcs_list.append(row[field_dict['BreedingAndBehaviourCode']])
-                                    EBARUtils.displayMessage(messages, 'WARNING: Bad Breeding and Behaviour Code ' +
-                                                             row[field_dict['BreedingAndBehaviourCode']])
-                            else:
-                                cursor.updateRow([row[field_dict['BreedingAndBehaviourCode']].strip()])
-
-                if loop_count > 0:
+                # get list of OIDs to loop through so that we can use Editor for batching performance
+                # and to ensure edit tracking fields are filled
+                oid_field = arcpy.Describe('import_features').OIDFieldName
+                oids = []
+                where_clause = 'ignore_imp <> 1'
+                row = None
+                with arcpy.da.SearchCursor('import_features', [oid_field], where_clause) as cursor:
+                    for row in EBARUtils.searchCursor(cursor):
+                        oids.append(row[oid_field])
+                if row:
                     del row
                 del cursor
-                EBARUtils.displayMessage(messages, 'BB Codes pre-processed ' + str(loop_count))
+                edit = arcpy.da.Editor(param_geodatabase, False)
+                for i in range(0, len(oids), EBARUtils.batch_size):
+                    batch_oids = oids[i:i + EBARUtils.batch_size]
+                    oid_list = ','.join([str(oid) for oid in batch_oids])
+                    batch_where_clause = oid_field + ' IN (' + oid_list + ')'
+                    edit.startEditing(False, False)
+                    edit.startOperation()
+                    try:
+                        with arcpy.da.UpdateCursor('import_features', [field_dict['BreedingAndBehaviourCode']],
+                                                   batch_where_clause) as cursor:
+                            for row in EBARUtils.updateCursor(cursor):
+                                loop_count += 1
+                                # if loop_count % EBARUtils.batch_size == 0:
+                                #     EBARUtils.displayMessage(messages, 'BB Codes pre-processed ' + str(loop_count))
+                                if row[field_dict['BreedingAndBehaviourCode']]:
+                                    if (row[field_dict['BreedingAndBehaviourCode']].lower().strip() not in
+                                            bbc_domain_values_lower):
+                                        cursor.updateRow([None])
+                                        bbc_bad += 1
+                                        if row[field_dict['BreedingAndBehaviourCode']] not in bad_bbcs_list:
+                                            bad_bbcs_list.append(row[field_dict['BreedingAndBehaviourCode']])
+                                            EBARUtils.displayMessage(messages,
+                                                                     'WARNING: Bad Breeding and Behaviour Code ' +
+                                                                     row[field_dict['BreedingAndBehaviourCode']])
+                                    else:
+                                        cursor.updateRow([row[field_dict['BreedingAndBehaviourCode']].strip()])
+                        edit.stopOperation()
+                        edit.stopEditing(True)
+                        if loop_count > 0:
+                            del row
+                        del cursor
+                        EBARUtils.displayMessage(messages, 'BB Codes pre-processed ' + str(loop_count))
+                    except Exception:
+                        # rollback the batch and stop the tool run
+                        edit.stopOperation()
+                        edit.stopEditing(False)
+                        raise
+                del edit
 
             # pre-process subnational species fields
             if subnation:
@@ -556,9 +727,9 @@ class ImportSpatialDataTool:
                         fields.append(field_dict[field])
                 with arcpy.da.SearchCursor('import_features', fields, 'ignore_imp <> 1') as cursor:
                     row = None
-                    for row in EBARUtils.updateCursor(cursor):
+                    for row in EBARUtils.searchCursor(cursor):
                         loop_count += 1
-                        if loop_count % 1000 == 0:
+                        if loop_count % EBARUtils.batch_size == 0:
                             EBARUtils.displayMessage(messages,
                                                      'Species Subnational fields pre-processed ' + str(loop_count))
                         # check/update each field
@@ -576,6 +747,7 @@ class ImportSpatialDataTool:
                 species_updates = EBARUtils.updateSubnationalSpeciesFields(param_geodatabase, subnation,
                                                                            subnational_species_dict)
                 EBARUtils.displayMessage(messages, 'Species Subnational fields pre-processed ' + str(loop_count))
+                EBARUtils.displayMessage(messages, 'DEBUG: ' + str(subnational_species_dict))
 
             # PartialDate was added in preprocessing
             field_dict['PartialDate'] = 'PartialDate'
@@ -634,47 +806,78 @@ class ImportSpatialDataTool:
                             src_fields.append(field_dict[key])
                 arcpy.SelectLayerByAttribute_management('import_features', 'CLEAR_SELECTION')
                 row = None
-                with arcpy.da.SearchCursor('import_features', src_fields, 'ignore_imp = 2') as cursor:
+                # get list of OIDs to loop through so that we can use Editor for batching performance
+                # and to ensure edit tracking fields are filled
+                oid_field = arcpy.Describe('import_features').OIDFieldName
+                oids = []
+                where_clause = 'ignore_imp = 2'
+                row = None
+                with arcpy.da.SearchCursor('import_features', [oid_field], where_clause) as cursor:
                     for row in EBARUtils.searchCursor(cursor):
-                        # build list of values from source
-                        values = []
-                        for key in field_dict:
-                            # exclude fields that were used for preprocessing
-                            if key not in ['scientific_name', 'S_RANK', 'ROUNDED_S_RANK', 'EST_DATA_SENS',
-                                           'EST_DATASEN_CAT', 'min_date', 'max_date']:
-                                if field_dict[key]:
-                                    values.append(row[field_dict[key]])
-                        # use most keys from dict to automate
-                        dst_fields = []
-                        for key in field_dict:
-                            # exclude fields that were used for preprocessing
-                            if key not in ['scientific_name', 'S_RANK', 'ROUNDED_S_RANK', 'EST_DATA_SENS',
-                                           'EST_DATASEN_CAT', 'min_date', 'max_date']:
-                                if field_dict[key]:
-                                    dst_fields.append(key)
-                        # retrieve and update duplicate destination row
-                        dsuid = row[field_dict['DatasetSourceUniqueID']]
-                        try:
-                            # if number, need to convert to integer first to get of decimals added by Python
-                            dsuid = str(int(dsuid))
-                        except:
-                            pass
-                        with arcpy.da.UpdateCursor(destination, dst_fields, "DatasetSourceUniqueID = '" + dsuid +
-                                                   "' AND InputDatasetID IN " +
-                                                   input_dataset_ids) as update_cursor:
-                            update_row = None
-                            for update_row in EBARUtils.updateCursor(update_cursor):
-                                update_cursor.updateRow(values)
-                            if update_row:
-                                del update_row
+                        oids.append(row[oid_field])
                 if row:
                     del row
                 del cursor
+                edit = arcpy.da.Editor(param_geodatabase, False)
+                for i in range(0, len(oids), EBARUtils.batch_size):
+                    batch_oids = oids[i:i + EBARUtils.batch_size]
+                    oid_list = ','.join([str(oid) for oid in batch_oids])
+                    batch_where_clause = oid_field + ' IN (' + oid_list + ')'
+                    edit.startEditing(False, False)
+                    edit.startOperation()
+                    try:
+                        row = None
+                        with arcpy.da.SearchCursor('import_features', src_fields, batch_where_clause) as cursor:
+                            for row in EBARUtils.searchCursor(cursor):
+                                # build list of values from source
+                                values = []
+                                for key in field_dict:
+                                    # exclude fields that were used for preprocessing
+                                    if key not in ['scientific_name', 'S_RANK', 'ROUNDED_S_RANK', 'EST_DATA_SENS',
+                                                'EST_DATASEN_CAT', 'min_date', 'max_date']:
+                                        if field_dict[key]:
+                                            values.append(row[field_dict[key]])
+                                # use most keys from dict to automate
+                                dst_fields = []
+                                for key in field_dict:
+                                    # exclude fields that were used for preprocessing
+                                    if key not in ['scientific_name', 'S_RANK', 'ROUNDED_S_RANK', 'EST_DATA_SENS',
+                                                'EST_DATASEN_CAT', 'min_date', 'max_date']:
+                                        if field_dict[key]:
+                                            dst_fields.append(key)
+                                # retrieve and update duplicate destination row
+                                dsuid = row[field_dict['DatasetSourceUniqueID']]
+                                try:
+                                    # if number, need to convert to integer first to get of decimals added by Python
+                                    dsuid = str(int(dsuid))
+                                except:
+                                    pass
+                                update_row = None
+                                with arcpy.da.UpdateCursor(destination, dst_fields, "DatasetSourceUniqueID = '" +
+                                                           dsuid + "' AND InputDatasetID IN " +
+                                                           input_dataset_ids) as update_cursor:
+                                    for update_row in EBARUtils.updateCursor(update_cursor):
+                                        update_cursor.updateRow(values)
+                                if update_row:
+                                    del update_row
+                                del update_cursor
+                        edit.stopOperation()
+                        edit.stopEditing(True)
+                        if row:
+                            del row
+                        del cursor
+                    except Exception:
+                        # rollback the batch and stop the tool run
+                        edit.stopOperation()
+                        edit.stopEditing(False)
+                        raise
+                del edit
 
         # temp clean-up
         arcpy.Delete_management('import_features')
         if arcpy.Exists(temp_import_features):
             arcpy.Delete_management(temp_import_features)
+        del edit
 
         # summary and end time
         EBARUtils.displayMessage(messages, 'Summary:')
@@ -710,19 +913,19 @@ if __name__ == '__main__':
     isd = ImportSpatialDataTool()
     # hard code parameters for debugging
     param_geodatabase = arcpy.Parameter()
-    param_geodatabase.value='D:/GIS/EBAR/EBAR-KBA-Dev3.gdb'
+    param_geodatabase.value = 'C:/GIS/EBAR/nsc-gis-ebarkba.sde' #'D:/GIS/EBAR/EBAR-KBA-Dev3.gdb'
     param_import_feature_class = arcpy.Parameter()
-    param_import_feature_class.value = 'D:/GIS/EBAR/Permissions.gdb/Observations_includes_SFs'
+    param_import_feature_class.value = 'D:/GIS/EBAR/SK/Observations/20261202_EBAR_Animal.gdb'
     param_dataset_name = arcpy.Parameter()
-    param_dataset_name.value = 'Ontario Observations and Source Features'
+    param_dataset_name.value = 'Saskatchewan Animal Observation Polygons'
     param_dataset_source = arcpy.Parameter()
-    param_dataset_source.value = 'ON Observations and Source Features'
+    param_dataset_source.value = 'SK Observation Polygons'
     param_date_received = arcpy.Parameter()
-    param_date_received.value = 'July 8, 2025'
+    param_date_received.value = 'December 2, 2026'
     # param_restrictions = arcpy.Parameter()
     # param_restrictions.value = 'Non-restricted'
     param_sensitive_ecoogical_data_cat = arcpy.Parameter()
-    param_sensitive_ecoogical_data_cat.value = 'Proprietary' #None
+    param_sensitive_ecoogical_data_cat.value = None #'Proprietary'
     param_dataset_citation = arcpy.Parameter()
     param_dataset_citation.value = None
     parameters = [param_geodatabase, param_import_feature_class, param_dataset_name, param_dataset_source,

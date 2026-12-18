@@ -175,6 +175,10 @@ deepl_key_file = 'C:/GIS/EBAR/DeepL/DeepL.txt'
 deepl_key = None
 
 
+# batch size for edit operations
+batch_size = 1000
+
+
 def displayMessage(messages, msg):
     """Output message to arcpy message object or to Python standard output."""
     if messages:
@@ -1869,20 +1873,48 @@ def readSubnationalSpeciesFields(geodatabase, subnation_code):
 def updateSubnationalSpeciesFields(geodatabase, subnation_code, subnational_species_dict):
     """update subnational species fields based on passed dict within dict"""
     count = 0
-    with arcpy.da.UpdateCursor(geodatabase + '/BIOTICS_ELEMENT_NATIONAL',
-                               ['SpeciesID', subnation_code + '_S_RANK', subnation_code + '_ROUNDED_S_RANK',
-                                subnation_code + '_DATASEN', subnation_code + '_DATASEN_CAT']) as cursor:
-        for row in updateCursor(cursor):
+    # get list of OIDs to loop through so that we can use Editor for batching performance
+    # and to ensure edit tracking fields are filled
+    oid_field = arcpy.Describe(geodatabase + '/BIOTICS_ELEMENT_NATIONAL').OIDFieldName
+    oids = []
+    row = None
+    with arcpy.da.SearchCursor(geodatabase + '/BIOTICS_ELEMENT_NATIONAL', [oid_field, 'SpeciesID']) as cursor:
+        for row in searchCursor(cursor):
             if subnational_species_dict[row['SpeciesID']]['changed']:
-                count += 1
-                cursor.updateRow([row['SpeciesID'],
-                                  subnational_species_dict[row['SpeciesID']]['S_RANK'],
-                                  subnational_species_dict[row['SpeciesID']]['ROUNDED_S_RANK'],
-                                  subnational_species_dict[row['SpeciesID']]['EST_DATA_SENS'],
-                                  subnational_species_dict[row['SpeciesID']]['EST_DATASEN_CAT']])
-    del cursor
-    if count > 0:
+                oids.append(row[oid_field])
+    if row:
         del row
+    del cursor
+    edit = arcpy.da.Editor(geodatabase, False)
+    for i in range(0, len(oids), batch_size):
+        batch_oids = oids[i:i + batch_size]
+        oid_list = ','.join([str(oid) for oid in batch_oids])
+        batch_where_clause = oid_field + ' IN (' + oid_list + ')'
+        edit.startEditing(False, False)
+        edit.startOperation()
+        try:
+            with arcpy.da.UpdateCursor(geodatabase + '/BIOTICS_ELEMENT_NATIONAL',
+                                       ['SpeciesID', subnation_code + '_S_RANK', subnation_code + '_ROUNDED_S_RANK',
+                                        subnation_code + '_DATASEN', subnation_code + '_DATASEN_CAT'],
+                                       batch_where_clause) as cursor:
+                for row in updateCursor(cursor):
+                    count += 1
+                    cursor.updateRow([row['SpeciesID'],
+                                      subnational_species_dict[row['SpeciesID']]['S_RANK'],
+                                      subnational_species_dict[row['SpeciesID']]['ROUNDED_S_RANK'],
+                                      subnational_species_dict[row['SpeciesID']]['EST_DATA_SENS'],
+                                      subnational_species_dict[row['SpeciesID']]['EST_DATASEN_CAT']])
+            edit.stopOperation()
+            edit.stopEditing(True)
+            if count > 0:
+                del row
+            del cursor
+        except Exception:
+            # rollback the batch and stop the tool run
+            edit.stopOperation()
+            edit.stopEditing(False)
+            raise
+    del edit
     return count
 
 
