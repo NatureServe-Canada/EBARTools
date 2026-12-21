@@ -747,7 +747,7 @@ class ImportSpatialDataTool:
                 species_updates = EBARUtils.updateSubnationalSpeciesFields(param_geodatabase, subnation,
                                                                            subnational_species_dict)
                 EBARUtils.displayMessage(messages, 'Species Subnational fields pre-processed ' + str(loop_count))
-                EBARUtils.displayMessage(messages, 'DEBUG: ' + str(subnational_species_dict))
+                #EBARUtils.displayMessage(messages, 'DEBUG: ' + str(subnational_species_dict))
 
             # PartialDate was added in preprocessing
             field_dict['PartialDate'] = 'PartialDate'
@@ -781,6 +781,7 @@ class ImportSpatialDataTool:
             # update duplicates
             if duplicates > 0:
                 EBARUtils.displayMessage(messages, 'Updating features')
+                update_count = 0
                 # existing records could be in any InputDataset linked to the DatasetSource
                 input_dataset_ids = ''
                 row = None
@@ -790,7 +791,7 @@ class ImportSpatialDataTool:
                         if len(input_dataset_ids) == 0:
                             input_dataset_ids += '('
                         else:
-                            input_dataset_ids += ', '
+                            input_dataset_ids += ','
                         input_dataset_ids += str(row['InputDatasetID'])
                 if row:
                     del row
@@ -819,6 +820,14 @@ class ImportSpatialDataTool:
                     del row
                 del cursor
                 edit = arcpy.da.Editor(param_geodatabase, False)
+                # use most keys from dict to automate
+                dst_fields = []
+                for key in field_dict:
+                    # exclude fields that were used for preprocessing
+                    if key not in ['scientific_name', 'S_RANK', 'ROUNDED_S_RANK', 'EST_DATA_SENS',
+                                   'EST_DATASEN_CAT', 'min_date', 'max_date']:
+                        if field_dict[key]:
+                            dst_fields.append(key)
                 for i in range(0, len(oids), EBARUtils.batch_size):
                     batch_oids = oids[i:i + EBARUtils.batch_size]
                     oid_list = ','.join([str(oid) for oid in batch_oids])
@@ -826,6 +835,7 @@ class ImportSpatialDataTool:
                     edit.startEditing(False, False)
                     edit.startOperation()
                     try:
+                        updates_by_dsuid = {}
                         row = None
                         with arcpy.da.SearchCursor('import_features', src_fields, batch_where_clause) as cursor:
                             for row in EBARUtils.searchCursor(cursor):
@@ -837,27 +847,18 @@ class ImportSpatialDataTool:
                                                 'EST_DATASEN_CAT', 'min_date', 'max_date']:
                                         if field_dict[key]:
                                             values.append(row[field_dict[key]])
-                                # use most keys from dict to automate
-                                dst_fields = []
-                                for key in field_dict:
-                                    # exclude fields that were used for preprocessing
-                                    if key not in ['scientific_name', 'S_RANK', 'ROUNDED_S_RANK', 'EST_DATA_SENS',
-                                                'EST_DATASEN_CAT', 'min_date', 'max_date']:
-                                        if field_dict[key]:
-                                            dst_fields.append(key)
-                                # retrieve and update duplicate destination row
-                                dsuid = row[field_dict['DatasetSourceUniqueID']]
-                                try:
-                                    # if number, need to convert to integer first to get of decimals added by Python
-                                    dsuid = str(int(dsuid))
-                                except:
-                                    pass
+                                dsuid = str(row[field_dict['DatasetSourceUniqueID']])
+                                updates_by_dsuid[dsuid] = values
+                        if updates_by_dsuid:
+                                dsuid_list = ','.join("'" + dsuid + "'" for dsuid in updates_by_dsuid)
+                                update_where_clause = ("DatasetSourceUniqueID IN (" + dsuid_list +
+                                                       ") AND InputDatasetID IN " + input_dataset_ids)
                                 update_row = None
-                                with arcpy.da.UpdateCursor(destination, dst_fields, "DatasetSourceUniqueID = '" +
-                                                           dsuid + "' AND InputDatasetID IN " +
-                                                           input_dataset_ids) as update_cursor:
+                                with arcpy.da.UpdateCursor(destination, dst_fields,
+                                                           update_where_clause) as update_cursor:
                                     for update_row in EBARUtils.updateCursor(update_cursor):
-                                        update_cursor.updateRow(values)
+                                        update_count += 1
+                                        update_cursor.updateRow(updates_by_dsuid[update_row['DatasetSourceUniqueID']])
                                 if update_row:
                                     del update_row
                                 del update_cursor
@@ -866,6 +867,7 @@ class ImportSpatialDataTool:
                         if row:
                             del row
                         del cursor
+                        EBARUtils.displayMessage(messages, 'Updates processed ' + str(update_count))
                     except Exception:
                         # rollback the batch and stop the tool run
                         edit.stopOperation()
@@ -877,7 +879,6 @@ class ImportSpatialDataTool:
         arcpy.Delete_management('import_features')
         if arcpy.Exists(temp_import_features):
             arcpy.Delete_management(temp_import_features)
-        del edit
 
         # summary and end time
         EBARUtils.displayMessage(messages, 'Summary:')
