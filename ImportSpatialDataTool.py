@@ -916,13 +916,13 @@ if __name__ == '__main__':
     param_geodatabase = arcpy.Parameter()
     param_geodatabase.value = 'C:/GIS/EBAR/nsc-gis-ebarkba.sde' #'D:/GIS/EBAR/EBAR-KBA-Dev3.gdb'
     param_import_feature_class = arcpy.Parameter()
-    param_import_feature_class.value = 'D:/GIS/EBAR/SK/Observations/20261202_EBAR_Animal.gdb'
+    param_import_feature_class.value = 'C:/GIS/EBAR/BC/SPI_TELEMETRY_OBS_NONSENS_SP.gdb/WHSE_WILDLIFE_INVENTORY_SPI_TELEMETRY_OBS_NONSENS_SP'
     param_dataset_name = arcpy.Parameter()
-    param_dataset_name.value = 'Saskatchewan Animal Observation Polygons'
+    param_dataset_name.value = 'British Columbia Telemetry Observations'
     param_dataset_source = arcpy.Parameter()
-    param_dataset_source.value = 'SK Observation Polygons'
+    param_dataset_source.value = 'BC Telemetry Observations'
     param_date_received = arcpy.Parameter()
-    param_date_received.value = 'December 2, 2026'
+    param_date_received.value = 'December 14, 2026'
     # param_restrictions = arcpy.Parameter()
     # param_restrictions.value = 'Non-restricted'
     param_sensitive_ecoogical_data_cat = arcpy.Parameter()
